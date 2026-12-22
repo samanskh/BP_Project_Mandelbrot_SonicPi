@@ -2,79 +2,158 @@
 #define UTILS_H
 
 #include "defs.h"
-#include "image_utils.h"
-#include <stdlib.h>
-#define _USE_MATH_DEFINES
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <string.h>
-#include <stdbool.h>
 
-inline double to_degrees(double radians)
+static bool ReadPositiveInt(char **text, int *value)
 {
-    return radians * (180.0 / M_PI);
+    char *end;
+    errno = 0;
+    long number = strtol(*text, &end, 10);
+    if (end == *text || errno != 0 || number <= 0 || number > INT_MAX)
+        return false;
+    *value = (int)number;
+    *text = end;
+    return true;
 }
 
-inline double to_radian(double degree)
+static bool ReadNumber(char **text, double *value)
 {
-    return degree * (M_PI / 180.0);
+    char *end;
+    errno = 0;
+    double number = strtod(*text, &end);
+    if (end == *text || errno != 0 || !isfinite(number))
+        return false;
+    *value = number;
+    *text = end;
+    return true;
 }
 
-void ProcessArgs(int argc, char **argv, Config *outcfg, ImageState *state)
+static void SkipSpaces(char **text)
 {
-    FILE *fp = fopen(argv[1], "r");
-    fscanf(fp, "%d%*c%d ", &(outcfg->width), &(outcfg->height));
-    printf("config file image resolution: %d * %d", outcfg->width, outcfg->height);
-    fscanf(fp, "%lf%*c%lf%*c%lf%*c%lf",
-           &(state->minx),
-           &(state->maxx),
-           &(state->miny),
-           &(state->maxy));
-    state->width = outcfg->width;
-    state->height = outcfg->height;
-    state->cx = (state->maxx + state->minx) / 2;
-    state->cy = (state->maxy + state->miny) / 2;
-    Cmd Commands[100];
-    // memset(Commands,0, sizeof(Commands));
-    int cmdno = 0;
-    while (true)
+    while (isspace((unsigned char)**text))
+        (*text)++;
+}
+
+static bool ReadSeparator(char **text, char separator)
+{
+    SkipSpaces(text);
+    if (**text != separator)
+        return false;
+    (*text)++;
+    return true;
+}
+
+static bool ReadCommand(char *line, Cmd *command)
+{
+    char name[10];
+    int offset = 0;
+    if (sscanf(line, "%9s%n", name, &offset) != 1 || !isspace((unsigned char)line[offset]))
+        return false;
+    line += offset;
+
+    if (strcmp(name, "zoom") == 0)
     {
-        char cmdname[10];
-        int ret = fscanf(fp, "%s ", cmdname);
-        if (ret <= 0)
-            break;
-        if (strcmp(cmdname, "zoom") == 0)
+        command->cmd = ct_Zoom;
+        if (!ReadNumber(&line, &command->zoom) || command->zoom <= 0 || !ReadSeparator(&line, ':'))
+            return false;
+    }
+    else if (strcmp(name, "center") == 0)
+    {
+        command->cmd = ct_Center;
+        if (!ReadNumber(&line, &command->cx) || !ReadSeparator(&line, ',') ||
+            !ReadNumber(&line, &command->cy) || !ReadSeparator(&line, ':'))
+            return false;
+    }
+    else if (strcmp(name, "rotate") == 0)
+    {
+        command->cmd = ct_Rotate;
+        if (!ReadNumber(&line, &command->angle) || !ReadSeparator(&line, ':'))
+            return false;
+    }
+    else if (strcmp(name, "hold") == 0)
+        command->cmd = ct_Hold;
+    else
+        return false;
+
+    if (!ReadPositiveInt(&line, &command->steps))
+        return false;
+    SkipSpaces(&line);
+    return *line == '\0';
+}
+
+static bool ReadConfig(FILE *fp, const char *path, Config *cfg, ImageState *state)
+{
+    char buffer[256];
+    size_t lineNumber = 0;
+    int fields = 0;
+    int frameCount = 1;
+    while (fgets(buffer, sizeof(buffer), fp) != NULL)
+    {
+        lineNumber++;
+        if (strchr(buffer, '\n') == NULL && !feof(fp))
         {
-            Commands[cmdno].cmd = ct_Zoom;
-            fscanf(fp, "%lf%*c%d ", &(Commands[cmdno].zoom), &(Commands[cmdno].steps));
+            fprintf(stderr, "%s:%zu: config line is too long\n", path, lineNumber);
+            return false;
         }
-        else if (strcmp(cmdname, "center") == 0)
+        char *line = buffer;
+        SkipSpaces(&line);
+        if (*line == '\0')
+            continue;
+
+        bool valid;
+        if (fields == 0)
         {
-            Commands[cmdno].cmd = ct_Center;
-            fscanf(fp, "%lf%*c%lf%*c%d ", &(Commands[cmdno].cx), &(Commands[cmdno].cy), &(Commands[cmdno].steps));
+            valid = ReadPositiveInt(&line, &state->width) && ReadSeparator(&line, '*') &&
+                    ReadPositiveInt(&line, &state->height);
+            SkipSpaces(&line);
+            valid = valid && *line == '\0';
+            fields++;
         }
-        
-        else if (strcmp(cmdname, "rotate") == 0)
+        else if (fields == 1)
         {
-            Commands[cmdno].cmd = ct_Rotate;
-            fscanf(fp, "%lf%*c%d ", &(Commands[cmdno].angle), &(Commands[cmdno].steps));
+            valid = ReadNumber(&line, &state->minx) && ReadSeparator(&line, ',') &&
+                    ReadNumber(&line, &state->maxx) && ReadSeparator(&line, ',') &&
+                    ReadNumber(&line, &state->miny) && ReadSeparator(&line, ',') &&
+                    ReadNumber(&line, &state->maxy);
+            SkipSpaces(&line);
+            valid = valid && *line == '\0' && state->minx < state->maxx && state->miny < state->maxy &&
+                    isfinite(state->maxx - state->minx) && isfinite(state->maxy - state->miny);
+            fields++;
         }
-        else if (strcmp(cmdname, "hold") == 0)
+        else
         {
-            Commands[cmdno].cmd = ct_Rotate;
-            fscanf(fp, "%d ", &(Commands[cmdno].steps));
+            if (cfg->CmdCount == MAX_COMMANDS)
+            {
+                fprintf(stderr, "%s:%zu: too many animation commands\n", path, lineNumber);
+                return false;
+            }
+            Cmd *command = &cfg->Commands[cfg->CmdCount];
+            valid = ReadCommand(line, command) && command->steps <= INT_MAX - frameCount;
+            if (valid)
+            {
+                frameCount += command->steps;
+                cfg->CmdCount++;
+            }
         }
-     
-        cmdno++;
+        if (!valid)
+        {
+            fprintf(stderr, "%s:%zu: invalid config entry\n", path, lineNumber);
+            return false;
+        }
+    }
+    if (ferror(fp) || fields != 2)
+    {
+        fprintf(stderr, "%s: could not read the image size and bounds\n", path);
+        return false;
     }
 
-    outcfg->CmdCount = cmdno;
-    outcfg->Commands = (Cmd *)malloc(sizeof(Cmd) * cmdno);
-    for (int i = 0; i < cmdno; i++)
-    {
-        outcfg->Commands[i] = Commands[i];
-    }
-    // TODO
-    InitImage(&state->bmFileData, state->height, state->width, 255); // TODO: number of colors to be used?
+    state->cx = state->minx + (state->maxx - state->minx) / 2;
+    state->cy = state->miny + (state->maxy - state->miny) / 2;
+    return true;
 }
 
 #endif
