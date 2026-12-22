@@ -1,6 +1,8 @@
-#ifndef __DEFS_H__
-#define __DEFS_H__
-#include"image_utils.h"
+#ifndef DEFS_H
+#define DEFS_H
+#include "image_utils.h"
+
+#define MAX_COMMANDS 100
 
 typedef enum 
 {
@@ -23,11 +25,8 @@ typedef struct _cmd
 
 typedef struct _config
 {
-    int height;
-    int width;
-    Cmd* Commands;
+    Cmd Commands[MAX_COMMANDS];
     int CmdCount;
-
 } Config;
 
 typedef struct _image_state

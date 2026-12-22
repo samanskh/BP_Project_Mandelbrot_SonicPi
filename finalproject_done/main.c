@@ -1,39 +1,60 @@
-#include<stdio.h>
-#include<stdlib.h>
-#include"defs.h"
-#include"utils.h"
-#include"mandelbrotset.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include "defs.h"
+#include "utils.h"
+#include "mandelbrotset.h"
 
-int main(int argc, char** argv)
+int main(int argc, char **argv)
 {
-    Config cfg; memset(&cfg, 0, sizeof(Config));
-    ImageState state; memset(&state, 0, sizeof(ImageState));
-    ProcessArgs(argc, argv, &cfg, &state);
-    UpdateImageData(&state);
-    WriteBitmapFile(state.image_count++, & state.bmFileData);
-
-    for(int i=0;i<cfg.CmdCount; i++)
+    if (argc != 2)
     {
-        
-        switch (cfg.Commands[i].cmd)
+        fprintf(stderr, "Usage: %s <animation.cfg>\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+
+    FILE *fp = fopen(argv[1], "r");
+    if (fp == NULL)
+    {
+        perror(argv[1]);
+        return EXIT_FAILURE;
+    }
+
+    Config cfg = {0};
+    ImageState state = {0};
+    bool ok = ReadConfig(fp, argv[1], &cfg, &state);
+    fclose(fp);
+    if (!ok)
+        return EXIT_FAILURE;
+
+    if (!InitImage(&state.bmFileData, state.height, state.width))
+    {
+        fprintf(stderr, "Could not allocate a bitmap for %d x %d\n", state.width, state.height);
+        return EXIT_FAILURE;
+    }
+
+    ok = RenderFrame(&state);
+    for (int i = 0; ok && i < cfg.CmdCount; i++)
+    {
+        const Cmd *command = &cfg.Commands[i];
+        switch (command->cmd)
         {
             case ct_Center:
-                ChangeCenter(&state, cfg.Commands[i].cx, cfg.Commands[i].cy, cfg.Commands[i].steps);
+                ok = ChangeCenter(&state, command->cx, command->cy, command->steps);
                 break;
-            
             case ct_Zoom:
-                ChangeZoom(&state, cfg.Commands[i].zoom, cfg.Commands[i].steps);
+                ok = ChangeZoom(&state, command->zoom, command->steps);
                 break;
-
             case ct_Rotate:
-                ChangeRotation(&state, cfg.Commands[i].angle, cfg.Commands[i].steps);
+                ok = ChangeRotation(&state, command->angle, command->steps);
                 break;
-
             case ct_Hold:
-                Hold(&state, cfg.Commands[i].steps);
+                ok = Hold(&state, command->steps);
                 break;
-
         }
     }
-    return 0;
+
+    if (ok)
+        printf("Wrote %d frames (%d x %d).\n", state.image_count, state.width, state.height);
+    free(state.bmFileData.bmData);
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

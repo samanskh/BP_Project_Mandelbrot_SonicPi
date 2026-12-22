@@ -14,7 +14,6 @@ with_synth :piano do
   end
 end
 sleep 16
-sample_path = "C:/git/FC02031.copy/samples/mystic-hypnotic-saxophone-melody_117bpm_F_major.wav"
-
-sample sample_path, pitch: 2, rate: 1, amp: 2
-
+# Set this to a local WAV path to replace the built-in sample.
+sample_path = nil
+sample(sample_path || :ambi_choir, pitch: 2, rate: 1, amp: 2)
